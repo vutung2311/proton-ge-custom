@@ -1097,6 +1097,13 @@ apply_all_in_dir() {
     apply_patch "../patches/wine-hotfixes/pending/comdlg32-fix-file-dialog-helper-crashes-and-leaks.patch"
     apply_patch "../patches/wine-hotfixes/pending/comdlg32-opt-in-vista-file-dialog.patch"
 
+### (2-8) CUSTOM RUNNER PATCHES ###
+
+    echo "WINE: -CUSTOM- server: runtime gates for thread priority->nice mapping and main-thread boost"
+    apply_patch "../patches/wine-hotfixes/pending/0002-server-gate-thread-priority-nice-and-boost.patch"
+
+### END CUSTOM RUNNER PATCHES ###
+
     echo "WINE: RUN AUTOCONF TOOLS/MAKE_REQUESTS"
     autoreconf -f
     ./tools/make_requests
