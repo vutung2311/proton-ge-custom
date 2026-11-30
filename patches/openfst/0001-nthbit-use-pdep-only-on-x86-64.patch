@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] nthbit: use PDEP only on x86-64
+
+_pdep_u64 exists only on x86-64; on i386 only _pdep_u32 does. With BMI2
+enabled for a 32-bit build (e.g. -march=znver5), nthbit.h took the PDEP
+branch and failed with "'_pdep_u64' was not declared". Take that branch only
+on x86-64, so 32-bit builds use the SIZE_MAX == UINT32_MAX implementation in
+nthbit.cc, whose guard is changed to match.
+---
+--- a/src/include/fst/extensions/ngram/nthbit.h	2024-08-23 21:17:27.000000000 +0700
++++ b/src/include/fst/extensions/ngram/nthbit.h	2026-11-30 16:46:49.417425062 +0700
+@@ -27,7 +27,7 @@
+ #include <fst/types.h>
+ #include <fst/log.h>
+ 
+-#if defined(__BMI2__)  // Intel Bit Manipulation Instruction Set 2
++#if defined(__BMI2__) && defined(__x86_64__)  // Intel Bit Manipulation Instruction Set 2
+ // PDEP requires BMI2; this is present starting with Haswell.
+ 
+ #include <immintrin.h>
+--- a/src/extensions/ngram/nthbit.cc	2024-08-23 21:17:27.000000000 +0700
++++ b/src/extensions/ngram/nthbit.cc	2026-11-30 16:46:49.417929822 +0700
+@@ -21,7 +21,7 @@
+ 
+ namespace fst {
+ 
+-#if !defined(__BMI2__)  // BMI2 has everything in the header
++#if !(defined(__BMI2__) && defined(__x86_64__))  // BMI2 has everything in the header
+ #if SIZE_MAX == UINT32_MAX
+ 
+ // 32-bit platforms will be slow when using 64-bit operations; use this
