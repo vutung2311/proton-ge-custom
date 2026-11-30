@@ -96,6 +96,13 @@ fi
     apply_all_in_dir "../../patches/vklayers"
     popd
 
+    pushd openfst
+    git reset --hard HEAD
+    git clean -xdf
+    echo "OPENFST: use PDEP only on x86-64 (32-bit builds with BMI2 enabled, e.g. -march=znver5)"
+    apply_all_in_dir "../patches/openfst"
+    popd
+
 ### END PREP SECTION ###
 
     git checkout steam_helper
