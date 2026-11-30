@@ -187,8 +187,8 @@ fi
 ok "Docker, host tools and SDK image (${STEAMRT_IMAGE}) verified."
 
 # GE's Makefile passes i386_CFLAGS/x86_64_CFLAGS to every component, Unix and PE alike
-# (make/rules-common.mk, rules-meson.mk), so overriding them on the make command line
-# retargets the whole build without editing Makefile.in. -Wa,-muse-unaligned-vector-move
+# (make/rules-common.mk, rules-meson.mk); both take their CPU flags from X86_CPU_FLAGS
+# (Makefile.in), set on the make command line here. -Wa,-muse-unaligned-vector-move
 # makes the assembler emit unaligned vector moves: mingw gcc cannot realign the Win64
 # stack beyond 16 bytes (GCC PR 54412), so with AVX it can spill a 32/64-byte register
 # with an aligned move to a misaligned slot and fault. On current CPUs an unaligned move
@@ -212,8 +212,7 @@ else
             exit 1
         fi
     done
-    MARCH_FLAGS="-march=${BUILD_MARCH} -mtune=${BUILD_MARCH} -mfpmath=sse -Wa,-muse-unaligned-vector-move"
-    MARCH_MAKE_ARGS=("i386_CFLAGS=-mstackrealign ${MARCH_FLAGS}" "x86_64_CFLAGS=-mcmodel=small ${MARCH_FLAGS}")
+    MARCH_MAKE_ARGS=("X86_CPU_FLAGS=-march=${BUILD_MARCH} -mtune=${BUILD_MARCH} -Wa,-muse-unaligned-vector-move")
     # DXVK (and its fork d7vk) refuse to build with AVX under mingw gcc
     # (src/util/util_bit.h: "AVX-enabled builds not supported due to stack alignment
     # issues"), the same problem as above, which upstream does not support working

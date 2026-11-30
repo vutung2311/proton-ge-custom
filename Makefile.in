@@ -51,8 +51,13 @@ DIST_VERSION := $(DST_BASE)/version
 DEPLOY_DIR := ./deploy
 REDIST_DIR := ./redist
 
-i386_CFLAGS    := -mstackrealign -march=nocona -mtune=core-avx2 -mfpmath=sse
-x86_64_CFLAGS  := -mcmodel=small -march=nocona -mtune=core-avx2 -mfpmath=sse
+# CPU target of x86 code, Unix and PE alike. Set it on the make command line to tune
+# for one machine (build_runner.sh does); i386_CFLAGS/x86_64_CFLAGS themselves must not
+# be set there, since command-line variables reach every sub-make and Wine's own
+# Makefile uses those names for its configured PE flags.
+X86_CPU_FLAGS ?= -march=nocona -mtune=core-avx2
+i386_CFLAGS    := -mstackrealign $(X86_CPU_FLAGS) -mfpmath=sse
+x86_64_CFLAGS  := -mcmodel=small $(X86_CPU_FLAGS) -mfpmath=sse
 aarch64_CFLAGS := -march=armv8.2-a -mtune=cortex-x3
 arm64ec_CFLAGS := -march=armv8.2-a -mtune=cortex-x3
 
