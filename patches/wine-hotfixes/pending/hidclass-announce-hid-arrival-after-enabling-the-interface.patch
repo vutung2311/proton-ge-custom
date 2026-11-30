@@ -1,0 +1,40 @@
+From: XProtocol Bot
+Subject: hidclass: Send GIDC_ARRIVAL only after enabling the device interface.
+
+The PDO's IRP_MN_START_DEVICE posted WM_INPUT_DEVICE_CHANGE(GIDC_ARRIVAL)
+before IoRegisterDeviceInterface() and IoSetDeviceInterfaceState().  A raw
+input client that handles the notice right away calls
+GetRawInputDeviceInfo() on the new handle; win32u refreshes its device list
+from the HID interface class, the interface is not registered or linked yet,
+and the call fails.  SDL's raw input joystick backend adds devices only from
+GIDC_ARRIVAL, so a hot-plugged pad was never seen until the game restarted.
+
+A probe registered with RIDEV_DEVNOTIFY saw GetRawInputDeviceInfo() fail
+(-1) on every hotplug arrival, about 20 ms before WM_DEVICECHANGE reported
+the HID interface.  Windows announces the device once its interface exists,
+so post the arrival last, after the interface is enabled and the PDO is
+marked present.  Removal order is unchanged.
+
+---
+--- a/dlls/hidclass.sys/pnp.c
++++ b/dlls/hidclass.sys/pnp.c
+@@ -595,8 +595,6 @@
+         }
+ 
+         case IRP_MN_START_DEVICE:
+-            send_wm_input_device_change( pdo, GIDC_ARRIVAL );
+-
+             if ((status = IoRegisterDeviceInterface( device, pdo->base.class_guid, NULL, &pdo->link_name )))
+             {
+                 ERR( "Failed to register interface, status %#lx.\n", status );
+@@ -622,6 +620,10 @@
+             if (pdo->is_keyboard) IoSetDeviceInterfaceState( &pdo->keyboard_link_name, TRUE );
+ 
+             pdo->removed = FALSE;
++            /* Announce the device only once its interface can be opened: applications
++             * (SDL's raw input backend) call GetRawInputDeviceInfo() on GIDC_ARRIVAL and
++             * drop the device for good if it cannot be found yet. */
++            send_wm_input_device_change( pdo, GIDC_ARRIVAL );
+             status = STATUS_SUCCESS;
+             break;
+ 

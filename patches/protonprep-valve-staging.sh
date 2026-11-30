@@ -829,6 +829,8 @@ fi
     # opt-in with WINE_GAMEINPUT_HIDE_WINE=1; not enabled by default, GameInput then no longer sees Xbox controllers (no XUSB/GIP in Wine)
     apply_patch "../patches/wine-hotfixes/pending/kernelbase-optionally-hide-wine-exports-from-the-gameinput-redistributable.patch"
     apply_patch "../patches/wine-hotfixes/pending/hidclass-set-the-hid-device-interface-properties.patch"
+    # hot-plugged pads: post GIDC_ARRIVAL after the HID interface is enabled (SDL raw input drops it otherwise)
+    apply_patch "../patches/wine-hotfixes/pending/hidclass-announce-hid-arrival-after-enabling-the-interface.patch"
     apply_patch "../patches/wine-hotfixes/pending/hid-fill-the-reserved-notrange-fields-of-button-and-value-caps.patch"
     apply_patch "../patches/wine-hotfixes/pending/cfgmgr32-return-the-full-device-instance-id-for-devnodes.patch"
     apply_patch "../patches/wine-hotfixes/pending/cfgmgr32-implement-devpkey-name-for-devnodes.patch"
