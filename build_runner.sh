@@ -28,7 +28,7 @@ if [[ "${1:-}" =~ ^(-h|--help)$ ]]; then
     echo "  CLEAN_BUILD=1 (default)  Wipe ${0%/*}/build, re-extract and re-patch all sources, reconfigure and compile."
     echo "  CLEAN_BUILD=0            Reuse the existing patched shadow tree and compile incrementally. Refuses to"
     echo "                           run if any source commit or patch changed since that tree was prepared."
-    echo "  PREBUILT_BINARIES_SRC    Stock runner used as the template; must be the unmodified release this tree is (GE-Proton11-11)."
+    echo "  PREBUILT_BINARIES_SRC    Stock runner used as the template; must be the unmodified GE-Proton release this tree is based on (nearest GE-Proton* tag)."
     echo "  RUNNER_DST               Target output path (default: ~/.local/share/lutris/runners/wine/GE-Proton11-custom)."
     exit 0
 fi
@@ -60,8 +60,8 @@ WINE_CONFIGURE_REVERT="e813ca5771658b00875924ab88d525322e50d39f"
 # protonprep steps that already fail on GE's own tree. GE's build does not stop on
 # patch failures, so a released GE-Proton can ship with such a step partially applied;
 # list exactly those (and their rejects) so the result matches GE. Anything else is fatal.
-# Empty on GE-Proton11-11 + master (rebased 2026-10-22 onto upstream c0c2ee35, Wine
-# bleeding-edge c53678ab): every protonprep step applies cleanly, with no reject files.
+# Empty on GE-Proton11-14 + master (rebased 2026-11-26 onto upstream d7375d8d, Wine
+# a47c73f5): every protonprep step applies cleanly, with no reject files.
 KNOWN_UPSTREAM_FAILED_STEPS=()
 KNOWN_UPSTREAM_REJECTS=()
 
@@ -80,12 +80,20 @@ SKIP_UPSTREAM_PATCHES=(
     "0003-gamefix-kingdoms-of-amalur-re-reckoning-d3dcompiler.patch"
 )
 
-# The template must be the stock GE-Proton release this source tree is (GE-Proton11-11):
-# it supplies everything not built here, notably the whole 32-bit Wine, whose wineserver
-# protocol must equal ours. A different release makes every 32-bit process fail with
-# "wine client error: version mismatch" (11-6 speaks protocol 935, 11-7 and 11-9 938;
-# the parity check below compares the template with this build).
-TEMPLATE_RELEASE="GE-Proton11-11"
+# The template must be the stock GE-Proton release this source tree is based on: it
+# supplies everything not built here, notably the whole 32-bit Wine, whose wineserver
+# protocol must equal ours. A different release can make every 32-bit process fail with
+# "wine client error: version mismatch" (11-6 speaks protocol 935, 11-7 and 11-9 938), or
+# hang without any message when the protocol number matches but a structure does not:
+# GE-Proton11-11's 32-bit ntdll.so sends 1720-byte register contexts, while Wine a47c73f5
+# (GE-Proton11-13 and later) expects 1712 bytes, so select() fails with INVALID_PARAMETER
+# and the new process is never resumed. The release is therefore the nearest GE-Proton
+# tag in HEAD's history rather than a constant that a rebase can leave behind; upstream's
+# tags must be fetched (git fetch upstream --tags).
+if ! TEMPLATE_RELEASE="$(git -C "${PROTON_SRC}" describe --tags --abbrev=0 --match 'GE-Proton*' HEAD 2>/dev/null)"; then
+    echo "No GE-Proton* tag in HEAD's history; run: git fetch upstream --tags" >&2
+    exit 1
+fi
 
 # Steam's copy first, then Lutris's; a hand-modified copy (e.g. a replaced ntdll.so with
 # the original kept as ntdll.so.orig) is rejected below.
@@ -291,6 +299,7 @@ done
 
 if [ ! -d "${PREBUILT_BINARIES_SRC}" ] || [ ! -f "${PREBUILT_BINARIES_SRC}/version" ]; then
     err "Stock GE-Proton template not found at ${PREBUILT_BINARIES_SRC}."
+    err "Install ${TEMPLATE_RELEASE} (https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/${TEMPLATE_RELEASE}) or set PREBUILT_BINARIES_SRC."
     exit 1
 fi
 TEMPLATE_VERSION="$(cat "${PREBUILT_BINARIES_SRC}/version")"
@@ -772,14 +781,39 @@ ok "Smoke test passed: ${WINESERVER_VER} / ${WINE_VER}"
 # "version mismatch" instead of as a game that silently misbehaves.
 info "Checking wineserver protocol parity (64-bit and 32-bit clients)..."
 PARITY_PFX="${BUILD_ROOT}/parity-prefix"
+
+# Kill everything still running in the parity prefix, then fail. Used when a check timed
+# out: its leftover processes (e.g. wineboot waiting on a 32-bit process the server never
+# resumed) would otherwise keep the prefix's wineserver alive and wineserver -w waiting.
+fail_parity_prefix() {
+    if ! WINEPREFIX="${PARITY_PFX}" "${WINESERVER_BIN}" -k; then
+        warn "wineserver -k found no wineserver for ${PARITY_PFX}."
+    fi
+    err "$*"
+    exit 1
+}
+
+# Wait for the parity prefix's wineserver to exit (-w returns 0 when none is running),
+# bounded so that a process that never exits fails the build instead of stalling it.
+wait_parity_prefix() {
+    local rc=0
+    WINEPREFIX="${PARITY_PFX}" timeout 60 "${WINESERVER_BIN}" -w || rc=$?
+    if [ "${rc}" != "0" ]; then
+        fail_parity_prefix "Wine processes in ${PARITY_PFX} were still running 60 s after $1 (wineserver -w exit ${rc})."
+    fi
+}
 rm -rf "${PARITY_PFX}"
 mkdir -p "${PARITY_PFX}"
 PARITY_LOG="${BUILD_ROOT}/parity.log"
 parity_rc=0
 WINEPREFIX="${PARITY_PFX}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" \
     timeout 120 "${WINELOADER_BIN}" cmd /c exit > "${PARITY_LOG}" 2>&1 || parity_rc=$?
-# -w (wait for the prefix's wineserver to exit) returns 0 even when none is running.
-WINEPREFIX="${PARITY_PFX}" "${WINESERVER_BIN}" -w
+if [ "${parity_rc}" = "124" ]; then
+    fail_parity_prefix "Wine did not finish initialising a test prefix within 120 s; see ${PARITY_LOG}." \
+        "A template whose 32-bit Wine does not match this build hangs here even when both" \
+        "report the same protocol version (see TEMPLATE_RELEASE)."
+fi
+wait_parity_prefix "the prefix initialisation"
 if grep -q "version mismatch" "${PARITY_LOG}"; then
     grep "version mismatch" "${PARITY_LOG}" >&2
     err "Mixed wineserver protocols in ${RUNNER_DST}; the template does not match this build."
@@ -797,7 +831,7 @@ NET_LOG="${BUILD_ROOT}/parity_net.log"
 net_rc=0
 WINEPREFIX="${PARITY_PFX}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" \
     timeout 60 "${WINELOADER_BIN}" ping -n 1 127.0.0.1 > "${NET_LOG}" 2>&1 || net_rc=$?
-WINEPREFIX="${PARITY_PFX}" "${WINESERVER_BIN}" -w
+wait_parity_prefix "the network check"
 if [ "${net_rc}" != "0" ] || ! grep -q "Reply from 127.0.0.1" "${NET_LOG}"; then
     cat "${NET_LOG}" >&2
     err "Network and device manager verification failed in ${RUNNER_DST} (exit ${net_rc}); see ${NET_LOG}"
@@ -820,7 +854,7 @@ storage_rc=0
 WINEPREFIX="${PARITY_PFX}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" \
     timeout 120 "${WINELOADER_BIN}" "${BUILD_ROOT}/test_storage.exe" --log 'C:\test_storage.log' '\\.\C:' \
     > "${BUILD_ROOT}/test_storage.wine.log" 2>&1 || storage_rc=$?
-WINEPREFIX="${PARITY_PFX}" "${WINESERVER_BIN}" -w
+wait_parity_prefix "the storage-query check"
 if [ "${storage_rc}" != "0" ] || [ ! -f "${STORAGE_LOG}" ]; then
     err "test_storage.exe failed (exit ${storage_rc}); see ${BUILD_ROOT}/test_storage.wine.log"
     exit 1
