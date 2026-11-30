@@ -27,8 +27,8 @@ if [[ "${1:-}" =~ ^(-h|--help)$ ]]; then
     echo ""
     echo "Options / Environment Variables:"
     echo "  CLEAN_BUILD=1 (default)  Re-extract and re-patch all sources and rebuild (build/cache is kept)."
-    echo "  CLEAN_BUILD=0            Reuse the prepared tree and build incrementally. Refuses to run if HEAD,"
-    echo "                           BUILD_MARCH or this script changed since that tree was prepared."
+    echo "  CLEAN_BUILD=0            Do not build: re-check and deploy the output of the last completed build."
+    echo "                           Refuses to run if HEAD, BUILD_MARCH or this script changed since then."
     echo "  BUILD_MARCH=native       (default) -march/-mtune for this machine's CPU, as the SDK's gcc detects it."
     echo "  BUILD_MARCH=generic      GE's own flags (-march=nocona -mtune=core-avx2): runs on any x86-64 CPU."
     echo "  RUNNER_DST               Target output path (default: ~/.local/share/lutris/runners/wine/GE-Proton11-custom)."
@@ -41,7 +41,7 @@ SRC="${BUILD_ROOT}/src"            # HEAD and every submodule at its pinned comm
 OBJ="${BUILD_ROOT}/obj"            # configure.sh / make build directory
 DIST="${OBJ}/dist"                 # make dist output: a complete Steam compatibility tool
 CACHE="${BUILD_ROOT}/cache"        # kept across clean builds
-INPUTS_STAMP="${OBJ}/.inputs.sha256"
+DIST_STAMP="${OBJ}/.dist-built"   # inputs of the build that completed ${DIST}
 PROTONPREP_LOG="${BUILD_ROOT}/protonprep.log"
 MAKE_LOG="${BUILD_ROOT}/make.log"
 BUILD_NAME="GE-Proton11-custom"
@@ -247,25 +247,30 @@ done < <(git -C "${PROTON_SRC}" submodule status --recursive | grep '^+' || [ $?
 
 INPUTS="$( { git -C "${PROTON_SRC}" rev-parse HEAD; echo "${BUILD_MARCH}"; sha256sum < "${BASH_SOURCE[0]}"; } | sha256sum | cut -d' ' -f1)"
 
-NEED_PREP=1
+# GE's tree cannot be rebuilt incrementally: on a second make, rules-source re-syncs
+# autotools sources (sbc, xz, libpcap, ...) with --delete, which removes the files
+# autoreconf generated (build-aux/missing) and breaks their existing Makefiles. GE's own
+# builds are always clean. So CLEAN_BUILD=0 does not run make at all; it re-checks and
+# deploys the output of the last build that completed with the same inputs.
+NEED_BUILD=1
 if [ "${CLEAN_BUILD}" = "1" ]; then
     if [ -d "${BUILD_ROOT}" ]; then
         info "CLEAN_BUILD=1: removing ${BUILD_ROOT} except cache/..."
         find "${BUILD_ROOT}" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
     fi
-elif [ ! -d "${SRC}" ] || [ ! -f "${INPUTS_STAMP}" ]; then
-    err "CLEAN_BUILD=0 needs a prepared tree in ${SRC}; run with CLEAN_BUILD=1."
+elif [ ! -f "${DIST_STAMP}" ]; then
+    err "CLEAN_BUILD=0 needs a completed build in ${DIST}; run with CLEAN_BUILD=1."
     exit 1
-elif [ "$(cat "${INPUTS_STAMP}")" != "${INPUTS}" ]; then
-    err "HEAD, BUILD_MARCH or build_runner.sh changed since ${SRC} was prepared; rebuild with CLEAN_BUILD=1."
+elif [ "$(cat "${DIST_STAMP}")" != "${INPUTS}" ]; then
+    err "HEAD, BUILD_MARCH or build_runner.sh changed since ${DIST} was built; rebuild with CLEAN_BUILD=1."
     exit 1
 else
-    NEED_PREP=0
-    info "CLEAN_BUILD=0: reusing ${SRC} and ${OBJ} (inputs unchanged)."
+    NEED_BUILD=0
+    info "CLEAN_BUILD=0: re-checking and deploying ${DIST} (built from the same inputs)."
 fi
 mkdir -p "${CACHE}/contrib" "${CACHE}/ccache" "${CACHE}/cargo"
 
-if [ "${NEED_PREP}" = "1" ]; then
+if [ "${NEED_BUILD}" = "1" ]; then
     info "Extracting HEAD and every submodule at its pinned commit into ${SRC}..."
     extract_tree "${PROTON_SRC}" HEAD "${SRC}"
     # Downloads (wine-mono source, gecko, ICU, ...) go to contrib/; keep them in the cache.
@@ -313,23 +318,23 @@ if [ "${NEED_PREP}" = "1" ]; then
     info "Configuring (configure.sh --build-name=${BUILD_NAME})..."
     mkdir -p "${OBJ}"
     (cd "${OBJ}" && "${SRC}/configure.sh" --build-name="${BUILD_NAME}" --container-engine=docker)
-    echo "${INPUTS}" > "${INPUTS_STAMP}"
-fi
 
-# 3. Build. The Makefile runs the whole build inside the SDK container with SRC and OBJ
-# mounted; the cache is mounted too (contrib/ points into it). Command-line variables
-# reach the in-container make through MAKEOVERRIDES.
-info "Building with make dist ($(nproc) jobs; log: ${MAKE_LOG}). A first build takes a while..."
-if ! (cd "${OBJ}" && GIT_CEILING_DIRECTORIES="${BUILD_ROOT}" make dist \
-        "INTERNAL_TOOL_NAME=${BUILD_NAME}" \
-        ENABLE_CCACHE=1 "CCACHE_DIR=${CACHE}/ccache" "CARGO_HOME=${CACHE}/cargo" \
-        "DOCKER_OPTS=-v ${CACHE}:${CACHE}" "${MARCH_MAKE_ARGS[@]}") > "${MAKE_LOG}" 2>&1; then
-    err "make dist failed; full log: ${MAKE_LOG}"
-    grep -n -m 20 -E '(error|Error) ' "${MAKE_LOG}" >&2 || [ $? -eq 1 ]
-    tail -n 30 "${MAKE_LOG}" >&2
-    exit 1
+    # 3. Build. The Makefile runs the whole build inside the SDK container with SRC and
+    # OBJ mounted; the cache is mounted too (contrib/ points into it). Command-line
+    # variables reach the in-container make through MAKEOVERRIDES.
+    info "Building with make dist ($(nproc) jobs; log: ${MAKE_LOG}). A first build takes a while..."
+    if ! (cd "${OBJ}" && GIT_CEILING_DIRECTORIES="${BUILD_ROOT}" make dist \
+            "INTERNAL_TOOL_NAME=${BUILD_NAME}" \
+            ENABLE_CCACHE=1 "CCACHE_DIR=${CACHE}/ccache" "CARGO_HOME=${CACHE}/cargo" \
+            "DOCKER_OPTS=-v ${CACHE}:${CACHE}" "${MARCH_MAKE_ARGS[@]}") > "${MAKE_LOG}" 2>&1; then
+        err "make dist failed; full log: ${MAKE_LOG}"
+        grep -n -m 20 -E '(error|Error) ' "${MAKE_LOG}" >&2 || [ $? -eq 1 ]
+        tail -n 30 "${MAKE_LOG}" >&2
+        exit 1
+    fi
+    echo "${INPUTS}" > "${DIST_STAMP}"
+    ok "Built ${DIST}."
 fi
-ok "Built ${DIST}."
 
 # 4. Package fixups and content checks (on the build output, before deployment)
 echo "$(date +%s) ${BUILD_NAME}" > "${DIST}/version"
