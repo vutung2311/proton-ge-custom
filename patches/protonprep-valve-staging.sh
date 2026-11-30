@@ -13,13 +13,19 @@ apply_all_in_dir() {
     done
 }
 
-# PROTONPREP_WINE_ONLY=1: only patch the wine tree at ./wine, which the caller has
-# already extracted and to which it has already applied the e813ca57 revert. The
-# in-place submodule prep and every git reset/clean/checkout/revert are skipped, so
-# this mode is safe on a disposable shadow tree (see build_runner.sh).
-WINE_ONLY="${PROTONPREP_WINE_ONLY:-0}"
-
-if [ "$WINE_ONLY" != "1" ]; then
+# PROTONPREP_NO_GIT=1: the caller has extracted every tree at the commit this checkout
+# pins (no .git anywhere) and has already applied the e813ca57 revert to wine. git
+# reset/clean/checkout only return a tree to its committed state, which a fresh extract
+# already is, so they and the revert become no-ops; any other git command is an error.
+# All patching runs as usual (see build_runner.sh).
+if [ "${PROTONPREP_NO_GIT:-0}" = "1" ]; then
+    git() {
+        case "$1" in
+            reset|clean|checkout|revert) return 0 ;;
+            *) echo "protonprep: git $* is not supported with PROTONPREP_NO_GIT=1" >&2; return 1 ;;
+        esac
+    }
+fi
 
 ### (1) PREP SECTION ###
 
@@ -127,13 +133,10 @@ if [ "$WINE_ONLY" != "1" ]; then
 
     echo "VRCLIENT: apply build fixes"
     apply_all_in_dir "patches/vrclient"
-fi
 
 ### (2) WINE PATCHING ###
 
     pushd wine
-
-if [ "$WINE_ONLY" != "1" ]; then
     git reset --hard HEAD
     git clean -xdf
 
@@ -145,7 +148,6 @@ if [ "$WINE_ONLY" != "1" ]; then
     git revert --no-commit e813ca5771658b00875924ab88d525322e50d39f
 
 ### END PROBLEMATIC COMMIT REVERT SECTION ###
-fi
 
 ### (2-2) EM-11/WINE-WAYLAND PATCH SECTION ###
 
