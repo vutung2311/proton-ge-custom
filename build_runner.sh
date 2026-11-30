@@ -214,6 +214,14 @@ else
     done
     MARCH_FLAGS="-march=${BUILD_MARCH} -mtune=${BUILD_MARCH} -mfpmath=sse -Wa,-muse-unaligned-vector-move"
     MARCH_MAKE_ARGS=("i386_CFLAGS=-mstackrealign ${MARCH_FLAGS}" "x86_64_CFLAGS=-mcmodel=small ${MARCH_FLAGS}")
+    # DXVK (and its fork d7vk) refuse to build with AVX under mingw gcc
+    # (src/util/util_bit.h: "AVX-enabled builds not supported due to stack alignment
+    # issues"), the same problem as above, which upstream does not support working
+    # around. rules-meson puts <PKG>_<arch>_CFLAGS after <arch>_CFLAGS, so -mno-avx wins
+    # there and turns off AVX and everything built on it (AVX2, FMA, AVX-512) for them only.
+    for pkg in DXVK D7VK; do
+        MARCH_MAKE_ARGS+=("${pkg}_i386_CFLAGS=-mno-avx" "${pkg}_x86_64_CFLAGS=-mno-avx")
+    done
     ok "Building for -march=${BUILD_MARCH}: the runner will only run on CPUs with this CPU's instruction set."
 fi
 
