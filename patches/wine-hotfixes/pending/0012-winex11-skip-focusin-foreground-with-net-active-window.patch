@@ -1,0 +1,59 @@
+From: XProtocol Bot
+Subject: [PATCH] winex11: Do not set foreground from FocusIn when _NET_ACTIVE_WINDOW is supported.
+
+When UseTakeFocus="N" (use_take_focus == FALSE) on an EWMH window manager
+that supports _NET_ACTIVE_WINDOW (such as KWin 6.8.3 under XWayland),
+X11DRV_FocusIn() fell through to NtUserSetForegroundWindowInternal(hwnd)
+without checking net_active_window_serial or _NET_ACTIVE_WINDOW support.
+
+When two managed windows overlap during initial mapping (e.g. Where Winds
+Meet's Login popup and its owned WS_EX_LAYERED|WS_EX_TRANSPARENT shadow
+dialog), KWin focuses the newly mapped shadow while Wine's
+_NET_ACTIVE_WINDOW request for Login is already in flight.
+net_active_window_notify() -> handle_state_change() properly drops the
+stale _NET_ACTIVE_WINDOW PropertyNotify (serial < expect_serial), but
+X11DRV_FocusIn() processes every stale FocusIn synchronously and calls
+NtUserSetForegroundWindowInternal() -> X11DRV_ActivateWindow() ->
+set_net_active_window(), echoing a new _NET_ACTIVE_WINDOW request back to
+the WM. Each reply arrives one step out of phase and triggers another
+opposite request, locking Wine and KWin into a ~2,000 Hz focus oscillator
+that starves WM_PAINT and stalls the dialog.
+
+Match set_focus() and focus_out(): only drive Win32 foreground changes from
+FocusIn when ignore_focus_hack is set (e.g. Gamescope/steamcompmgr) or
+_NET_ACTIVE_WINDOW is not supported, letting EWMH WMs update foreground
+solely through the serial-gated _NET_ACTIVE_WINDOW state machine. Also skip
+redirecting focus for non-activatable windows on stale FocusIn serials
+while a newer _NET_ACTIVE_WINDOW request is in flight.
+---
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -949,18 +949,22 @@ static BOOL X11DRV_FocusIn( HWND hwnd, XEvent *xev )
+     if (use_take_focus && !(X11DRV_HasWindowManager( "steamcompmgr" ) && sgi && !strcmp( sgi, "1328660" )))
+         return TRUE;
+ 
+     if (!can_activate_window(hwnd))
+     {
+-        HWND hwnd = get_focus();
+-        if (hwnd) hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
+-        if (!hwnd) hwnd = get_active_window();
+-        if (!hwnd) hwnd = x11drv_thread_data()->last_focus;
+-        if (hwnd && can_activate_window(hwnd)) set_focus( event->display, hwnd, CurrentTime );
++        if (x11drv_thread_data()->ignore_focus_hack || !is_net_supported( x11drv_atom(_NET_ACTIVE_WINDOW) ) ||
++            event->serial >= x11drv_thread_data()->net_active_window_serial)
++        {
++            HWND hwnd = get_focus();
++            if (hwnd) hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
++            if (!hwnd) hwnd = get_active_window();
++            if (!hwnd) hwnd = x11drv_thread_data()->last_focus;
++            if (hwnd && can_activate_window(hwnd)) set_focus( event->display, hwnd, CurrentTime );
++        }
+     }
+-    else
++    else if (x11drv_thread_data()->ignore_focus_hack || !is_net_supported( x11drv_atom(_NET_ACTIVE_WINDOW) ))
+     {
+         wait_grab_pointer( event->display );
+         NtUserSetForegroundWindowInternal( hwnd );
+     }
+ 
+     return TRUE;
