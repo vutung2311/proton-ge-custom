@@ -871,6 +871,9 @@ fi
     echo "WINE: -CUSTOM- winewayland: trace the window data lock for hang diagnosis"
     apply_patch "../patches/wine-hotfixes/pending/0011-winewayland-trace-the-window-data-lock.patch"
 
+    echo "WINE: -CUSTOM- winex11: do not set foreground from FocusIn when _NET_ACTIVE_WINDOW is supported"
+    apply_patch "../patches/wine-hotfixes/pending/0012-winex11-skip-focusin-foreground-with-net-active-window.patch"
+
 ### END CUSTOM RUNNER PATCHES ###
 
     echo "WINE: RUN AUTOCONF TOOLS/MAKE_REQUESTS"
